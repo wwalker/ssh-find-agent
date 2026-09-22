@@ -98,7 +98,7 @@ sfa_test_agent_socket() {
   local output
 
   if [[ _sfa_no_timeout_command -eq 1 ]]; then
-    output=$(SSH_AUTH_SOCK=$socket sh-add -l 2>&1)
+    output=$(SSH_AUTH_SOCK=$socket ssh-add -l 2>&1)
   else
     output=$(SSH_AUTH_SOCK=$socket timeout "$_sfa_timeout" ssh-add -l 2>&1)
   fi
