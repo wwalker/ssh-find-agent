@@ -51,6 +51,8 @@ sfa_init() {
 #   TMPDIR (if set) (plus /tmp due to ssh bug)
 sfa_set_path() {
   sfa_path=()
+  ssh_agent_dir="${HOME}/.ssh/agent"
+
   if [[ -n "$SSH_FIND_AGENT_PATH" ]]; then
     IFS=':' read -r -a sfa_path <<<"$SSH_FIND_AGENT_PATH"
   else
@@ -60,11 +62,10 @@ sfa_set_path() {
     else
       # Add ~/.ssh/agent to support newer OpenSSH versions
       # See: https://github.com/openssh/openssh-portable/commit/80162f9d7e7eadca4ffd0bd1c015d38cb1821ab6
-      local ssh_agent_dir="${HOME}/.ssh/agent"
       if [[ -n "$TMPDIR" ]]; then
-        sfa_path=("/tmp" "$TMPDIR" "$ssh_agent_dir")
+        sfa_path=("/tmp" "$TMPDIR")
       else
-        sfa_path=("/tmp" "$ssh_agent_dir")
+        sfa_path=("/tmp")
       fi
     fi
   fi
@@ -88,6 +89,7 @@ sfa_find_all_agent_sockets() {
       -o -regex '.*/ssh-.*/agent..*$' \
       2>/dev/null | grep -E \
       '/ssh-.*/agent.*|/gpg-  .*/S.gpg-agent.ssh|/keyring-.*/ssh$|.*/ssh-.*/agent..*$|s\..*\.agent\..*'
+    find "$ssh_agent_dir" -maxdepth 1 -type s
   ))
 
   sfa_debug "${_ssh_agent_sockets[@]}"
