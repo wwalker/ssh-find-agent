@@ -97,58 +97,57 @@ sfa_find_all_agent_sockets() {
 
 sfa_test_agent_socket() {
   local socket=$1
-  local output
+  local output result key_count=0 key
 
+  # Use the same probe for connectivity and identity counting.  Do not count
+  # diagnostic output or issue a second, potentially unbounded request.
   if [[ _sfa_no_timeout_command -eq 1 ]]; then
-    output=$(SSH_AUTH_SOCK=$socket ssh-add -l 2>&1)
+    if output=$(LC_ALL=C SSH_AUTH_SOCK="$socket" ssh-add -l 2>/dev/null); then
+      result=0
+    else
+      result=$?
+    fi
   else
-    output=$(SSH_AUTH_SOCK=$socket timeout "$_sfa_timeout" ssh-add -l 2>&1)
+    if output=$(LC_ALL=C SSH_AUTH_SOCK="$socket" timeout "$_sfa_timeout" ssh-add -l 2>/dev/null); then
+      result=0
+    else
+      result=$?
+    fi
   fi
-  result=$?
-
-  [[ "$output" == "error fetching identities: communication with agent failed" ]] && result=2
-  sfa_debug $result
+  sfa_debug '%s\n' "$result"
 
   case $result in
-    0 | 1 | 141)
-      # contactible and has keys loaded
-      {
-        OIFS="$IFS"
-        IFS=$'\n'
-        # shellcheck disable=SC2207
-        _keys=($(SSH_AUTH_SOCK=$socket ssh-add -l 2>/dev/null))
-        IFS="$OIFS"
-      }
-      _live_agent_list+=("${#_keys[@]}:$socket")
-      return 0
+    0)
+      while IFS= read -r key; do
+        [[ -n "$key" ]] && key_count=$((key_count + 1))
+      done <<<"$output"
+      ;;
+    1)
+      # OpenSSH reports an empty, reachable agent on stdout with status 1.
+      [[ "$output" == "The agent has no identities." ]] || return 1
       ;;
     2 | 124)
-      # socket is dead, delete it
-      sfa_err 'socket (%s) is dead, removing it.\n' "$socket"
-      sfa_debug "rm -rf ${socket%/*}"
-      rm -rf "${socket%/*}"
+      # A failed or timed-out probe is not proof that a socket is stale.
+      sfa_err 'socket (%s) is unreachable, skipping it.\n' "$socket"
+      return 1
       ;;
     125 | 126 | 127)
-      sfa_err 'timeout returned <%s>\n' "$result" 1>&2
+      sfa_err 'timeout returned <%s>\n' "$result"
+      return 1
       ;;
     *)
-      sfa_err 'Unknown failure timeout returned <%s>\n' "$result" 1>&2
+      sfa_err 'Unknown failure timeout returned <%s>\n' "$result"
+      return 1
       ;;
   esac
 
-  case $result in
-    0 | 1)
-      _live_agent_list+=("$_key_count:$socket")
-      return 0
-      ;;
-  esac
-
-  return 1
+  _live_agent_list+=("$key_count:$socket")
+  return 0
 }
 
 sfa_verify_sockets() {
   for i in "${_ssh_agent_sockets[@]}"; do
-    sfa_test_agent_socket "$i"
+    sfa_test_agent_socket "$i" || continue
   done
 }
 
@@ -164,14 +163,18 @@ sfa_print_choose_menu() {
   # the sockets go into $_ssh_agent_sockets[]
   sfa_find_all_agent_sockets
 
-  # verify each socket, discarding if dead
+  # verify each socket, skipping unreachable agents
   # the live sockets go into $_live_agent_list[]
   sfa_verify_sockets
   sfa_debug '<%s>\n' "${_live_agent_list[@]}"
 
-  # shellcheck disable=SC2207
-  IFS=$'\n' _sorted_live_agent_list=($(sort -u <<<"${_live_agent_list[*]}"))
-  unset IFS
+  # Deduplicate whole records before sorting by numeric identity count, so
+  # distinct agents with the same number of keys remain available to choose.
+  local agent
+  _sorted_live_agent_list=()
+  while IFS= read -r agent; do
+    [[ -n "$agent" ]] && _sorted_live_agent_list+=("$agent")
+  done < <(printf '%s\n' "${_live_agent_list[@]}" | LC_ALL=C sort -u | LC_ALL=C sort -t ':' -k1,1n)
 
   sfa_debug "SORTED:\n"
   sfa_debug '    <%s>\n' "${_sorted_live_agent_list[@]}"
@@ -181,7 +184,7 @@ sfa_print_choose_menu() {
 
   for agent in "${_sorted_live_agent_list[@]}"; do
     i=$((i + 1))
-    sock=${agent/*:/}
+    sock=${agent#*:}
     if [[ "$1" = "-i" ]]; then
       _live_agent_sock_list[i]=$sock
 
